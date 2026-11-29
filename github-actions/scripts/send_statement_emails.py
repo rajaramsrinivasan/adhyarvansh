@@ -1,5 +1,5 @@
 """
-send_statement_emails.py — email each user their own portfolio statement (Settings → Statement email).
+send_statement_emails.py - email each user their own portfolio statement (Settings → Statement email).
 
 This is the personal email. It lists the user's own holdings, so it goes only to that user.
 The market digest (send_digest_emails.py) never contains portfolio data.
@@ -32,7 +32,7 @@ FREQ_LABEL = {"weekly": "Weekly", "monthly": "Monthly", "quarterly": "Quarterly"
 def inr(v):
     """Indian digit grouping, no decimals: 1234567 -> ₹12,34,567"""
     try: n = int(round(float(v)))
-    except Exception: return "—"
+    except Exception: return "-"
     sign, n = ("-" if n < 0 else ""), abs(n)
     s = str(n)
     if len(s) > 3:
@@ -45,7 +45,7 @@ def inr(v):
 
 def pct(v):
     try: return f"{float(v):+.1f}%"
-    except Exception: return "—"
+    except Exception: return "-"
 
 def col(v): return GREEN if (v or 0) >= 0 else RED
 
@@ -145,7 +145,7 @@ def render_email(name, freq, holdings):
 
 def render_text(name, freq, holdings):
     inv = sum(h["invested"] for h in holdings); val = sum(h["value"] for h in holdings)
-    lines = [f"Adhyarvansh — your {freq.replace('_', '-')} portfolio statement", "",
+    lines = [f"Adhyarvansh - your {freq.replace('_', '-')} portfolio statement", "",
              f"Invested {inr(inv)} · Current value {inr(val)} · Gain {inr(val - inv)}", ""]
     lines += [f"- {h['fund_name']}: value {inr(h['value'])}, gain {inr(h['gain'])} ({pct(h['gain_pct'])})" for h in holdings]
     lines += ["", DISC, f"Manage preferences: {SITE}  (Settings > Statement email)"]

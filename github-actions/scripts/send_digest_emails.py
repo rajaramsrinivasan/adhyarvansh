@@ -1,5 +1,5 @@
 """
-send_digest_emails.py — send the industry digest to users who opted in (Settings → Market digest email).
+send_digest_emails.py - send the industry digest to users who opted in (Settings → Market digest email).
 
 Who gets it: rows in Supabase `user_prefs` with digest_freq 'daily' or 'weekly'.
   daily  → sent every run if last_digest_at is older than 12h  (news from the last 2 days)
@@ -28,7 +28,7 @@ def esc(s): return html.escape(str(s or ""), quote=True)
 
 def pct(v):
     try: v = float(v)
-    except Exception: return "—"
+    except Exception: return "-"
     return f"{v:+.1f}%"
 
 def when(iso):
@@ -79,7 +79,7 @@ def render_email(name, freq, news):
 </table></td></tr></table></body></html>'''
 
 def render_text(name, freq, news):
-    lines = [f"Adhyarvansh — your {freq} mutual fund digest", ""]
+    lines = [f"Adhyarvansh - your {freq} mutual fund digest", ""]
     for n in news:
         lines += [n["title"], (n.get("summary") or ""), n["url"], ""]
     lines.append("Information only. Not investment advice. We are not SEBI-registered. Mutual fund investments are subject to market risks.")

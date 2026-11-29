@@ -79,5 +79,12 @@ jobs:
           # BATCH_SIZE:         "15"
         run: python github-actions/scripts/ai_analysis.py
 
-      # Step 3 (Gmail email digest) removed 2026-11-23.
-      # Email is moving to Resend; digest generation is paused until then.
+      # Reached only when both steps above passed: stamp the time for the Fund Explorer.
+      - name: Step 3 - Record successful sync
+        env:
+          CF_ACCOUNT_ID:  ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN:   ${{ secrets.CF_API_TOKEN }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: cd github-actions/scripts && python record_sync.py
+
+      # (The Gmail email digest was removed 2026-11-23; emails now go through Resend.)

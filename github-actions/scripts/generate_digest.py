@@ -26,10 +26,9 @@ STEP 0 — Create the D1 table ONCE (run locally via wrangler, or in D1 console)
 ─────────────────────────────────────────────────────────────────────────────
 """
 
-import os, json, time, logging, asyncio, aiohttp
+import os, re, json, time, html, logging, asyncio, aiohttp
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
-import anthropic
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -37,25 +36,28 @@ log = logging.getLogger(__name__)
 CF_ACCOUNT_ID     = os.environ["CF_ACCOUNT_ID"]
 CF_API_TOKEN      = os.environ["CF_API_TOKEN"]
 D1_DATABASE_ID    = os.environ["D1_DATABASE_ID"]
-ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+# Written summaries need Claude credits. Default off: the digest is then a plain
+# list of the day's market headlines, which costs nothing. Set to "true" to use Claude.
+USE_CLAUDE = os.environ.get("DIGEST_USE_CLAUDE", "false").lower() == "true" and bool(ANTHROPIC_API_KEY)
 
 D1_URL     = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/d1/database/{D1_DATABASE_ID}/query"
 CF_HEADERS = {"Authorization": f"Bearer {CF_API_TOKEN}", "Content-Type": "application/json"}
 
 # Free, public, reputable Indian market/business RSS feeds (headlines only).
 RSS_FEEDS = [
-    "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms",   # ET Markets
-    "https://www.moneycontrol.com/rss/MCtopnews.xml",                          # Moneycontrol top
-    "https://www.business-standard.com/rss/markets-106.rss",                   # BS Markets
-    "https://www.livemint.com/rss/markets",                                    # Livemint Markets
+    ("ET Markets",        "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
+    ("Moneycontrol",      "https://www.moneycontrol.com/rss/MCtopnews.xml"),
+    ("Business Standard", "https://www.business-standard.com/rss/markets-106.rss"),
+    ("Mint",              "https://www.livemint.com/rss/markets"),
 ]
 
 USER_AGENT = "Mozilla/5.0 (compatible; AdhyarvanshDigest/1.0; +https://adhyarvansh.com)"
 MAX_HEADLINES = 40          # cap how much we feed Claude (cost control)
-MODEL = "claude-sonnet-4-20250514"   # swap to a Haiku model id to cut cost ~3x
+MODEL = os.environ.get("DIGEST_MODEL", "claude-haiku-5-5")
 
 
-async def fetch_feed(session, url):
+async def fetch_feed(session, name, url):
     """Fetch one RSS feed; return list of (title, description). Never raises."""
     try:
         async with session.get(url, headers={"User-Agent": USER_AGENT},
@@ -74,7 +76,7 @@ async def fetch_feed(session, url):
                 import re as _re
                 desc = _re.sub(r"<[^>]+>", "", desc)
             if title:
-                items.append((title, desc[:200]))
+                items.append((title, desc[:200], name))
         return items
     except Exception as e:
         log.warning("Feed %s failed: %s", url, e)
@@ -82,21 +84,21 @@ async def fetch_feed(session, url):
 
 
 async def gather_headlines(session):
-    feeds = await asyncio.gather(*[fetch_feed(session, u) for u in RSS_FEEDS])
+    feeds = await asyncio.gather(*[fetch_feed(session, n, u) for n, u in RSS_FEEDS])
     seen, headlines = set(), []
     for feed in feeds:
-        for title, desc in feed:
+        for title, desc, src in feed:
             key = title.lower()[:80]
             if key in seen:
                 continue
             seen.add(key)
-            headlines.append((title, desc))
+            headlines.append((title, desc, src))
     return headlines[:MAX_HEADLINES]
 
 
-def build_digest_with_claude(client, headlines):
+def build_digest_with_claude(headlines):
     """ONE Claude call: condense headlines into fund-relevant bullets + tags."""
-    lines = "\n".join(f"- {t} :: {d}" for t, d in headlines)
+    lines = "\n".join(f"- {t} :: {d}" for t, d, _ in headlines)
     prompt = f"""You are a mutual-fund-focused market analyst writing a daily digest for retail investors in India.
 
 Below are today's market/business headlines from public Indian financial news.
@@ -131,6 +133,8 @@ Rules:
 - This is informational only. Do NOT give buy/sell advice or price targets.
 - If headlines are sparse, return fewer items rather than inventing news."""
 
+    import anthropic  # only needed when Claude is switched on
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     resp = client.messages.create(
         model=MODEL,
         max_tokens=1500,
@@ -151,10 +155,37 @@ Rules:
     return data
 
 
+# Words that mark a headline as relevant to a mutual fund investor.
+RELEVANT = re.compile(
+    r"sensex|nifty|bank nifty|market|rbi|repo|rate cut|rate hike|inflation|gdp|sebi|amfi|"
+    r"mutual fund|sip|fii|fpi|dii|rupee|gold|silver|crude|bond|yield|ipo|budget|fiscal|"
+    r"earnings|results|sector|banks?\b|it stocks|pharma|auto|metal|realty|midcap|smallcap",
+    re.I)
+
+
+def build_plain_digest(headlines):
+    """No AI: list the day's most relevant market headlines as they were published."""
+    esc = lambda t: html.escape(re.sub(r"\s+", " ", t).strip())
+    picked = [h for h in headlines if RELEVANT.search(h[0])]
+    if len(picked) < 6:
+        picked += [h for h in headlines if h not in picked]
+    picked = picked[:8]
+    return {
+        "headline": "Today's market headlines",
+        "summary": "Headlines from ET Markets, Moneycontrol, Business Standard and Mint, "
+                   "shown as published. These are not summarised or rated by us.",
+        "sentiment": "none",
+        "items": [{"text": esc(t), "impact": "neutral", "affects": [src]} for t, _, src in picked],
+    }
+
+
 async def save_digest(session, digest):
     # IST date so the digest is dated correctly for Indian users
     ist = timezone(timedelta(hours=5, minutes=30))
     today = datetime.now(ist).strftime("%Y-%m-%d")
+    # Make sure the table exists (safe to repeat)
+    await session.post(D1_URL, headers=CF_HEADERS, json={"sql": """CREATE TABLE IF NOT EXISTS market_digest (
+        digest_date TEXT PRIMARY KEY, headline TEXT, summary TEXT, items TEXT, sentiment TEXT, generated_at TEXT)"""})
     body = {
         "sql": """INSERT INTO market_digest
                     (digest_date, headline, summary, items, sentiment, generated_at)
@@ -184,14 +215,24 @@ async def save_digest(session, digest):
 
 async def main():
     start = time.time()
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     async with aiohttp.ClientSession() as session:
         headlines = await gather_headlines(session)
         log.info("Collected %d unique headlines", len(headlines))
         if len(headlines) < 3:
             log.warning("Too few headlines — skipping digest generation today.")
             return
-        digest = build_digest_with_claude(client, headlines)
+        digest = None
+        if USE_CLAUDE:
+            try:
+                digest = build_digest_with_claude(headlines)
+                for it in digest.get("items", []):
+                    it["text"] = html.escape(str(it.get("text", "")))
+                digest["headline"] = html.escape(str(digest.get("headline", "")))
+                digest["summary"] = html.escape(str(digest.get("summary", "")))
+            except Exception as e:
+                log.warning("Claude digest failed (%s); using plain headlines", e)
+        if digest is None:
+            digest = build_plain_digest(headlines)
         await save_digest(session, digest)
     log.info("Done in %.1fs", time.time() - start)
 
